@@ -19,11 +19,78 @@ function saveConfigOnce() {
   const props = PropertiesService.getScriptProperties();
   props.setProperties({
     FOLDER_ID: DEFAULT_FOLDER_ID,
-    GITHUB_OWNER: '你的GitHub帳號',       // 例如：wanghongwei
-    GITHUB_REPO:  'stock-dashboard',      // 你建立的 GitHub Repository 名稱
+    GITHUB_OWNER: 'a0932841106-code',
+    GITHUB_REPO:  'stock-dashboard',
     GITHUB_TOKEN: 'github_pat_請貼上你的Token' // Fine-grained PAT（僅需該 Repo 的 Contents: Read and write）
   });
   Logger.log('✅ 設定已儲存至 Script Properties！請接著執行 pushAllCsvToGitHub 進行首次同步。');
+  ensureSyncKey_();
+}
+
+/**
+ * 網頁一鍵同步端點（部署為「網頁應用程式」後由儀表板按鈕呼叫）
+ * 需帶入正確 ?key=<SYNC_KEY>，安全防未授權觸發，且回傳內容不含任何持股個資
+ */
+function doGet(e) {
+  const props = PropertiesService.getScriptProperties();
+  const expectedKey = props.getProperty('SYNC_KEY');
+  const providedKey = (e && e.parameter && e.parameter.key) ? String(e.parameter.key) : '';
+
+  if (!expectedKey || providedKey !== expectedKey) {
+    return jsonResponse_({ ok: false, error: 'Unauthorized: 驗證金鑰無效' });
+  }
+
+  const action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'sync';
+  try {
+    if (action === 'rebuild') {
+      const count = pushAllCsvToGitHub();
+      return jsonResponse_({
+        ok: true,
+        action: 'rebuild',
+        count: count,
+        message: count > 0
+          ? `已推送全部 ${count} 份 CSV 重建，約 25 秒後自動刷新。`
+          : 'Hi5 資料夾內沒有 CSV 檔案。'
+      });
+    }
+    const res = syncNewCsvToGitHub();
+    return jsonResponse_({
+      ok: true,
+      action: 'sync',
+      count: res.count,
+      files: res.files,
+      message: res.count > 0
+        ? `已偵測並推送 ${res.count} 份新 CSV，等待 GitHub 加密部署中…`
+        : '目前已是最新（Hi5 資料夾沒有新的 CSV 檔案）。'
+    });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+/**
+ * 產生（或取得）網頁一鍵同步金鑰，並印出需填入 GitHub Secret (SYNC_WEBHOOK_URL) 的說明
+ */
+function initSyncKey() {
+  const key = ensureSyncKey_();
+  Logger.log('🔑 SYNC_KEY 已就緒（已安全儲存於 Script Properties）。');
+  Logger.log('請於「部署 → 新增部署作業 → 網頁應用程式」取得 /exec 網址後，在後方加上 ?key=' + key);
+  return key;
+}
+
+function ensureSyncKey_() {
+  const props = PropertiesService.getScriptProperties();
+  let key = props.getProperty('SYNC_KEY');
+  if (!key) {
+    key = Utilities.getUuid().replace(/-/g, '');
+    props.setProperty('SYNC_KEY', key);
+  }
+  return key;
+}
+
+function jsonResponse_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
 }
 
 /**
@@ -39,7 +106,7 @@ function syncNewCsvToGitHub() {
 
   if (newCsv.length === 0) {
     Logger.log('ℹ️ Hi5 資料夾沒有新的 CSV 檔案。');
-    return;
+    return { count: 0, files: [] };
   }
 
   Logger.log(`🚀 發現 ${newCsv.length} 份新 CSV，開始推送至 GitHub Actions...`);
@@ -48,6 +115,7 @@ function syncNewCsvToGitHub() {
   newCsv.forEach(item => pushedIds.add(item.id));
   props.setProperty('PUSHED_FILE_IDS', JSON.stringify(Array.from(pushedIds)));
   Logger.log(`✅ 推送完成！GitHub Actions 約 20～40 秒內會完成 AES-256 加密並更新 GitHub Pages。`);
+  return { count: newCsv.length, files: newCsv.map(f => f.name) };
 }
 
 /**
@@ -60,7 +128,7 @@ function pushAllCsvToGitHub() {
 
   if (allCsv.length === 0) {
     Logger.log('⚠️ Hi5 資料夾目前沒有任何 CSV 檔案。');
-    return;
+    return 0;
   }
 
   Logger.log(`🔄 開始完整推送 ${allCsv.length} 份 CSV 至 GitHub Actions...`);
@@ -69,6 +137,16 @@ function pushAllCsvToGitHub() {
   const ids = allCsv.map(item => item.id);
   props.setProperty('PUSHED_FILE_IDS', JSON.stringify(ids));
   Logger.log(`✅ 完整推送完成！請至 GitHub Repo 的 Actions 分頁查看部署進度。`);
+  return allCsv.length;
+}
+
+/**
+ * 啟用每 5 分鐘自動偵測推送（最短免費即時排程）
+ */
+function enableAutoSyncEvery5Min() {
+  disableAutoSync();
+  ScriptApp.newTrigger('syncNewCsvToGitHub').timeBased().everyMinutes(5).create();
+  Logger.log('✅ 已啟用「每 5 分鐘自動偵測 Hi5 並推送至 GitHub」。');
 }
 
 /**
