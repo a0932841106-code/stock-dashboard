@@ -1,0 +1,5 @@
+{
+  "empty": true,
+  "v": 1,
+  "message": "尚未同步雲端資料。請先依 README 設定 GitHub Secrets 並執行 Apps Script 推送，或點選下方「本機載入 CSV 預覽」。"
+}
