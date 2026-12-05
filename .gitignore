@@ -1,0 +1,9 @@
+# 避免本機測試用明文 CSV 或暫存檔被誤推到公開 GitHub Repo
+local-csv/
+*.csv
+!sample/*.csv
+.env
+.env.local
+.DS_Store
+Thumbs.db
+node_modules/
