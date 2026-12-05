@@ -287,18 +287,22 @@ function main() {
 
   // 1. 讀取既有的加密歷史資料（若存在且非空殼、且非 replace 模式）
   let existingSnapshots = [];
-  if (mode !== 'replace' && fs.existsSync(OUTPUT_PATH)) {
+  let existingSyncUrl = '';
+  if (fs.existsSync(OUTPUT_PATH)) {
     const raw = JSON.parse(fs.readFileSync(OUTPUT_PATH, 'utf8'));
     if (!raw.empty && raw.ciphertext) {
       try {
         const decrypted = decryptObject(raw, password);
-        if (Array.isArray(decrypted.snapshots)) {
+        if (decrypted.syncWebhookUrl) existingSyncUrl = String(decrypted.syncWebhookUrl);
+        if (mode !== 'replace' && Array.isArray(decrypted.snapshots)) {
           existingSnapshots = decrypted.snapshots;
           console.log(`🔓 已成功解密既有歷史快照：${existingSnapshots.length} 筆`);
         }
       } catch (err) {
-        console.error('❌ 解密既有 portfolio.enc.json 失敗（請確認 DASHBOARD_PASSWORD 未變更，或執行完整重建推送）:', err.message);
-        process.exit(1);
+        if (mode !== 'replace') {
+          console.error('❌ 解密既有 portfolio.enc.json 失敗（請確認 DASHBOARD_PASSWORD 未變更，或執行完整重建推送）:', err.message);
+          process.exit(1);
+        }
       }
     }
   }
@@ -356,9 +360,12 @@ function main() {
     return;
   }
 
+  const syncWebhookUrl = (process.env.SYNC_WEBHOOK_URL || '').trim() || existingSyncUrl;
+
   const dataset = {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
+    ...(syncWebhookUrl ? { syncWebhookUrl } : {}),
     snapshots
   };
 
