@@ -8,6 +8,7 @@ import {
 
 const STORAGE_KEY_LOCAL = 'stock_dashboard_pw_v1';
 const STORAGE_KEY_SESSION = 'stock_dashboard_pw_session_v1';
+const STORAGE_KEY_WEBHOOK = 'stock_dashboard_webhook_v1';
 
 const CHART_PALETTE = [
   '#22d3ee', '#38bdf8', '#818cf8', '#a78bfa',
@@ -18,6 +19,8 @@ const CHART_PALETTE = [
 const state = {
   cloudEnvelope: null,
   dataset: null,
+  activePassword: '',
+  isSyncingCloud: false,
   sourceMode: 'cloud', // 'cloud' | 'local'
   selectedSnapIdx: 0,
   selectedStock: '',
@@ -55,6 +58,7 @@ const els = {
 
   modeBadge: $('mode-badge'),
   snapshotSelect: $('snapshot-select'),
+  cloudSyncBtn: $('cloud-sync-btn'),
   privacyBtn: $('privacy-btn'),
   importCsvBtn: $('import-csv-btn'),
   exportCsvBtn: $('export-csv-btn'),
@@ -171,6 +175,7 @@ async function init() {
   if (savedPw && state.cloudEnvelope && !state.cloudEnvelope.empty && state.cloudEnvelope.ciphertext) {
     try {
       const decrypted = await decryptPayload(state.cloudEnvelope, savedPw);
+      state.activePassword = savedPw;
       enterDashboard(decrypted, 'cloud');
     } catch {
       localStorage.removeItem(STORAGE_KEY_LOCAL);
@@ -224,6 +229,7 @@ async function handleUnlock(e) {
     } else {
       sessionStorage.setItem(STORAGE_KEY_SESSION, pw);
     }
+    state.activePassword = pw;
     els.pwInput.value = '';
     enterDashboard(decrypted, 'cloud');
   } catch (err) {
@@ -286,6 +292,7 @@ function enterDashboard(dataset, mode) {
 
 function lockDashboard() {
   state.dataset = null;
+  state.activePassword = '';
   localStorage.removeItem(STORAGE_KEY_LOCAL);
   sessionStorage.removeItem(STORAGE_KEY_SESSION);
   Object.values(state.charts).forEach(ch => ch && ch.destroy());
@@ -903,6 +910,8 @@ function bindEvents() {
     renderAll();
   });
 
+  els.cloudSyncBtn.addEventListener('click', handleCloudSyncClick);
+
   els.exportCsvBtn.addEventListener('click', exportCurrentCsv);
   els.lockBtn.addEventListener('click', lockDashboard);
 
@@ -978,6 +987,87 @@ function bindEvents() {
       renderStockHistoryTab(state.dataset.snapshots);
     }
   });
+}
+
+async function handleCloudSyncClick() {
+  if (state.isSyncingCloud) return;
+
+  let webhookUrl = (state.dataset?.syncWebhookUrl || '').trim() || (localStorage.getItem(STORAGE_KEY_WEBHOOK) || '').trim();
+  if (!webhookUrl) {
+    const input = window.prompt(
+      '尚未設定雲端同步網址（GitHub Secret: SYNC_WEBHOOK_URL）。\n若你已部署 Apps Script 網頁應用程式，請貼上完整網址（含 ?key=...）：'
+    );
+    if (!input || !input.trim().startsWith('https://')) return;
+    webhookUrl = input.trim();
+    localStorage.setItem(STORAGE_KEY_WEBHOOK, webhookUrl);
+  }
+
+  state.isSyncingCloud = true;
+  els.cloudSyncBtn.disabled = true;
+  els.cloudSyncBtn.textContent = '⏳ 掃描 Hi5 中…';
+
+  const prevUpdatedAt = state.cloudEnvelope?.updatedAt || '';
+
+  try {
+    let pushedCount = null;
+    try {
+      const res = await fetch(webhookUrl, { method: 'GET', redirect: 'follow' });
+      const data = await res.json();
+      if (!data.ok) {
+        showToast(`❌ 同步失敗：${data.error || '請檢查同步金鑰與 Apps Script 部署'}`);
+        return;
+      }
+      pushedCount = Number(data.count) || 0;
+      if (pushedCount === 0) {
+        showToast('✅ 目前已是最新（Hi5 資料夾無新 CSV）');
+        return;
+      }
+      showToast(`🚀 已推送 ${pushedCount} 份新 CSV，正在等待 GitHub 加密部署…`);
+    } catch (fetchErr) {
+      // 若瀏覽器阻擋跨網域重定向回應，改以 no-cors 發送並輪詢加密檔更新時間
+      await fetch(webhookUrl, { method: 'GET', mode: 'no-cors', redirect: 'follow' });
+      showToast('🚀 已送出同步請求，正在等待 GitHub 加密部署…');
+    }
+
+    // 輪詢 portfolio.enc.json 最多 90 秒，一旦加密檔更新即自動原地解密刷新
+    const maxAttempts = 18;
+    for (let i = 1; i <= maxAttempts; i++) {
+      const sec = i * 5;
+      els.cloudSyncBtn.textContent = `⏳ 加密部署中 (${sec}s)…`;
+      await new Promise(r => setTimeout(r, 5000));
+
+      try {
+        const res = await fetch(`./data/portfolio.enc.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) continue;
+        const env = await res.json();
+        if (env.ciphertext && env.updatedAt && env.updatedAt !== prevUpdatedAt) {
+          state.cloudEnvelope = env;
+          if (state.activePassword) {
+            const decrypted = await decryptPayload(env, state.activePassword);
+            state.dataset = decrypted;
+            state.sourceMode = 'cloud';
+            state.selectedSnapIdx = decrypted.snapshots.length - 1;
+            populateSnapshotSelect();
+            renderAll();
+            showToast(`🎉 同步完成！已自動更新至最新快照（共 ${decrypted.snapshots.length} 筆）`);
+          } else {
+            showToast('🎉 雲端加密檔已更新！請重新整理並輸入密碼檢視。');
+          }
+          return;
+        }
+      } catch {
+        // continue polling
+      }
+    }
+
+    showToast('ℹ️ 已送出同步請求；若 GitHub Pages 快取尚未刷新，請稍候 10 秒再按 F5。');
+  } catch (err) {
+    showToast(`❌ 無法連線至同步端點：${err.message}`);
+  } finally {
+    state.isSyncingCloud = false;
+    els.cloudSyncBtn.disabled = false;
+    els.cloudSyncBtn.textContent = '🔄 同步雲端 CSV';
+  }
 }
 
 init();
