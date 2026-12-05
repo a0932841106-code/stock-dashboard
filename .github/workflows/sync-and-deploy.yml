@@ -41,14 +41,15 @@ jobs:
           node-version: '22'
 
       - name: Merge CSV & Encrypt with AES-256-GCM
-        if: github.event_name == 'repository_dispatch'
+        if: github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch'
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-          DISPATCH_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          SYNC_WEBHOOK_URL: ${{ secrets.SYNC_WEBHOOK_URL }}
+          DISPATCH_PAYLOAD: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload) || '' }}
         run: node scripts/sync-and-encrypt.mjs
 
       - name: Commit encrypted data only (zero plaintext in Git)
-        if: github.event_name == 'repository_dispatch'
+        if: github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch'
         run: |
           if [ -n "$(git status --porcelain web/data/portfolio.enc.json)" ]; then
             git config user.name "github-actions[bot]"
